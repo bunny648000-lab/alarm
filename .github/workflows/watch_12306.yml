@@ -1,0 +1,27 @@
+    name: 12306 Seat Watcher
+
+    on:
+      schedule:
+        - cron: "*/5 * * * *" # 5분마다 24시간 자동 실행 (PC 꺼도 동작)
+      workflow_dispatch:
+        inputs:
+          test_mode:
+            description: "테스트 메일 바로 보내기 (true 입력)"
+            required: false
+            default: "false"
+
+    jobs:
+      check:
+        runs-on: ubuntu-latest
+        steps:
+          - uses: actions/checkout@v4
+          - uses: actions/setup-python@v5
+            with:
+              python-version: "3.11"
+          - name: Check 12306 First Class Seats
+            env:
+              GMAIL_USER: ${{ secrets.GMAIL_USER }}
+              GMAIL_APP_PW: ${{ secrets.GMAIL_APP_PW }}
+              TO_EMAIL: ${{ secrets.TO_EMAIL }}
+              TEST_MODE: ${{ github.event.inputs.test_mode || 'false' }}
+            run: python check_12306.py
