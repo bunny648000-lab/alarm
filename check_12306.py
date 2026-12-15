@@ -10,6 +10,7 @@ from email.header import Header
 from email.mime.text import MIMEText
 
 TRAIN_DATE = "2026-12-26"
+STOP_DATE_KST = datetime.date(2026, 12, 18)  # 12/18(한국시간)까지 감시 후 자동 종료
 FROM_STATION = "HBB"  # 哈尔滨 (하얼빈)
 TO_STATION = "YSB"    # 亚布力西 (야부리서)
 TARGETS = [
@@ -17,6 +18,8 @@ TARGETS = [
     ("D8515", "08:04"),
 ]
 MIN_SEATS = 2
+CHECK_INTERVAL_SEC = 120  # 2분마다 체크
+MAX_CHECKS_PER_RUN = 7    # 1회 실행당 최대 7회 (약 12~14분 유지 후 다음 스케줄에 인계)
 
 HEADERS = {
     "User-Agent": (
@@ -26,6 +29,10 @@ HEADERS = {
     "Referer": "https://kyfw.12306.cn/otn/leftTicket/init",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
+
+
+def now_kst() -> datetime.datetime:
+    return datetime.datetime.utcnow() + datetime.timedelta(hours=9)
 
 
 def is_available(seat_text: str) -> bool:
@@ -46,7 +53,7 @@ def send_mail(subject: str, body: str) -> None:
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
         smtp.login(gmail_user, gmail_app_pw)
         smtp.sendmail(gmail_user, to_emails, msg.as_string())
-    print(f"[MAIL SENT] -> {to_emails}")
+    print(f"[MAIL SENT] -> {to_emails}", flush=True)
 
 
 def fetch_trains():
@@ -75,30 +82,21 @@ def fetch_trains():
     return data.get("data", {}).get("result", [])
 
 
-def main():
-    if os.environ.get("TEST_MODE", "").lower() == "true":
-        send_mail(
-            "[테스트] 12306 일등석 알람 정상 작동!",
-            "GitHub Actions -> 카카오메일 알림 테스트가 정상 도착했습니다!",
-        )
-        return
-
-    if datetime.date.today() > datetime.date(2026, 12, 26):
-        print("출발일(2026-12-26)이 지나 조회를 종료합니다.")
-        return
-
+def check_once() -> bool:
     rows = None
     for attempt in range(1, 4):
         try:
             rows = fetch_trains()
             break
         except Exception as e:
-            print(f"[RETRY {attempt}/3] 12306 조회 실패: {e}")
+            print(f"[RETRY {attempt}/3] 12306 조회 실패: {e}", flush=True)
             time.sleep(2)
 
     if rows is None:
-        raise RuntimeError("12306 조회 3회 연속 실패")
+        print("[WARN] 이번 회차 12306 조회 3회 실패 — 다음 2분 뒤 재시도", flush=True)
+        return False
 
+    ts = now_kst().strftime("%m-%d %H:%M:%S")
     hits = []
     for row in rows:
         p = row.split("|")
@@ -111,7 +109,10 @@ def main():
         second_class = p[30]  # 二等座
 
         if (train_no, depart) in TARGETS:
-            print(f"[CHECK] {train_no} ({depart}->{arrive}) 일등석={first_class} / 이등석={second_class}")
+            print(
+                f"[{ts} KST] {train_no} ({depart}->{arrive}) 일등석={first_class} / 이등석={second_class}",
+                flush=True,
+            )
             if is_available(first_class):
                 hits.append(f"- {train_no} ({depart} 출발 → {arrive} 도착) 일등석: {first_class}석")
 
@@ -122,8 +123,37 @@ def main():
             + "\n\n바로 예매하기: https://kyfw.12306.cn/otn/leftTicket/init"
         )
         send_mail("🎉 [12306] 하얼빈→야부리 일등석 2석 이상 발생!", body)
-    else:
-        print("아직 일등석 2석 이상 빈자리 없음.")
+        return True
+
+    return False
+
+
+def main():
+    if os.environ.get("TEST_MODE", "").lower() == "true":
+        send_mail(
+            "[테스트] 12306 일등석 알람 정상 작동!",
+            "GitHub Actions -> 카카오메일 알림 테스트가 정상 도착했습니다!",
+        )
+        return
+
+    if now_kst().date() > STOP_DATE_KST:
+        print(f"감시 종료일({STOP_DATE_KST})이 지나 자동 종료합니다.", flush=True)
+        return
+
+    for i in range(1, MAX_CHECKS_PER_RUN + 1):
+        if now_kst().date() > STOP_DATE_KST:
+            print(f"감시 종료일({STOP_DATE_KST})이 지나 자동 종료합니다.", flush=True)
+            return
+
+        print(f"--- [{i}/{MAX_CHECKS_PER_RUN}] 조회 시작 ---", flush=True)
+        if check_once():
+            print("빈자리 알림 발송 완료! 이번 루프를 종료합니다.", flush=True)
+            return
+
+        if i < MAX_CHECKS_PER_RUN:
+            time.sleep(CHECK_INTERVAL_SEC)
+
+    print("이번 루프(7회, 2분 간격) 완료 — 다음 스케줄로 이어집니다.", flush=True)
 
 
 if __name__ == "__main__":
